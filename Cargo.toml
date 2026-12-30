@@ -1,0 +1,15 @@
+[package]
+name = "show-colors"
+version = "0.1.0"
+edition = "2021"
+description = "Live Windows Terminal palette viewer with htop-like and Midnight Commander-like test screens"
+publish = false
+
+[[bin]]
+name = "show-colors"
+path = "src/main.rs"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
