@@ -43,6 +43,9 @@ pub enum Command {
     Version,
     Palette,
     Styles,
+    Table { extended: bool, compact: bool },
+    Codes { compact: bool },
+    Rate { prompt: bool, htop: bool, mc: bool },
     Screen { kind: ScreenKind, depth: ColorDepth },
 }
 
@@ -61,10 +64,16 @@ pub const USAGE: &str = "\
 Usage:
   show-colors.exe -c                  Show the active terminal palette
   show-colors.exe styles              Show the compact theme/style card
+  show-colors.exe table [options]     Show the ColorTool-style color matrix
+  show-colors.exe codes [options]     Show the colortest-16b-style table
+  show-colors.exe rate [options]      Rate text readability of the current theme
   show-colors.exe htop [options]      Open the htop-like color view
   show-colors.exe mc [options]        Open the Midnight Commander-like color view
 
 Options:
+  --all, -a                           table: use the 16x16 bright variant
+  --compact                           table/codes: use the narrower layout
+  --prompt, --htop, --mc              rate: score only the selected areas (default: all)
   --colors <16|256>                   Color depth for htop/mc (default: 16)
   -h, --help                          Show help
   -V, --version                       Show version
@@ -76,10 +85,21 @@ pub fn help() -> String {
         "show-colors {}\n\
          Live palette test screens for the active Windows Terminal color scheme.\n\n\
          {USAGE}\n\n\
-         -c prints live ANSI palette cards. styles prints live palette swatches and\n\
-         style samples; it reads the active profile's scheme metadata for bold,\n\
-         selection, and cursor when available, and falls back to ANSI samples when not.\n\
-         -c, htop, and mc never read theme files.\n\
+         -c prints live ANSI palette cards with the scheme name when it can be\n\
+         resolved. styles prints live palette swatches and style samples; it reads\n\
+         the active profile's scheme metadata for bold, selection, and cursor when\n\
+         available, and falls back to ANSI samples when not. htop and mc never read\n\
+         theme files.\n\
+         table prints a ColorTool-style foreground x background matrix (legacy\n\
+         9x18 layout by default; --all selects the 16x16 bright variant).\n\
+         codes prints the colortest-16b escape-sequence table. Both are live\n\
+         ANSI-only print views, show the scheme name when it can be resolved, and\n\
+         accept --compact for narrower windows.\n\
+         rate scores text readability for the prompt, htop, and mc using the\n\
+         active profile scheme's contrast ratios (base weights: prompt 40%,\n\
+         htop 40%, mc 20%). Pass --prompt, --htop, or --mc to score only the\n\
+         chosen areas; their base weights are renormalized and the report shows\n\
+         the effective weights.\n\
          16-color views use ANSI slots 0-15. 256-color views add fixed extended colors\n\
          (16-255); Windows Terminal does not derive those from the active theme.\n",
         env!("CARGO_PKG_VERSION")
@@ -97,7 +117,8 @@ where
         .collect();
     if args.is_empty() {
         return Err(CliError(
-            "missing command; use -c, styles, htop, or mc (or --help)".to_owned(),
+            "missing command; use -c, styles, table, codes, rate, htop, or mc (or --help)"
+                .to_owned(),
         ));
     }
 
@@ -139,6 +160,9 @@ where
                 )))
             }
         }
+        "table" | "colortool" | "ct" => parse_table_args(&args[1..]),
+        "codes" | "colortest" | "colortest-16b" | "16b" => parse_codes_args(&args[1..]),
+        "rate" => parse_rate_args(&args[1..]),
         "htop" | "mc" => {
             let kind = if first == "htop" {
                 ScreenKind::Htop
@@ -148,9 +172,70 @@ where
             parse_screen_args(kind, &args[1..])
         }
         other => Err(CliError(format!(
-            "unknown command '{other}'; expected -c, styles, htop, or mc"
+            "unknown command '{other}'; expected -c, styles, table, codes, rate, htop, or mc"
         ))),
     }
+}
+
+fn parse_table_args(args: &[String]) -> Result<Command, CliError> {
+    let mut extended = false;
+    let mut compact = false;
+    for arg in args {
+        match arg.as_str() {
+            "--all" | "--allcolors" | "--bright" | "-a" => extended = true,
+            "--compact" => compact = true,
+            other => {
+                return Err(CliError(format!(
+                    "unknown argument '{other}' for table; expected --all, --bright, or --compact"
+                )))
+            }
+        }
+    }
+    Ok(Command::Table { extended, compact })
+}
+
+fn parse_codes_args(args: &[String]) -> Result<Command, CliError> {
+    let mut compact = false;
+    for arg in args {
+        match arg.as_str() {
+            "--compact" => compact = true,
+            other => {
+                return Err(CliError(format!(
+                    "unknown argument '{other}' for codes; expected --compact"
+                )))
+            }
+        }
+    }
+    Ok(Command::Codes { compact })
+}
+
+fn parse_rate_args(args: &[String]) -> Result<Command, CliError> {
+    let mut prompt = false;
+    let mut htop = false;
+    let mut mc = false;
+    for arg in args {
+        let selected = match arg.as_str() {
+            "--prompt" => &mut prompt,
+            "--htop" => &mut htop,
+            "--mc" => &mut mc,
+            other => {
+                return Err(CliError(format!(
+                    "unknown argument '{other}' for rate; expected --prompt, --htop, or --mc"
+                )))
+            }
+        };
+        if *selected {
+            return Err(CliError(format!("'{arg}' may only be specified once")));
+        }
+        *selected = true;
+    }
+
+    if !(prompt || htop || mc) {
+        prompt = true;
+        htop = true;
+        mc = true;
+    }
+    Ok(Command::Rate { prompt, htop, mc })
 }
 
 fn parse_screen_args(kind: ScreenKind, args: &[String]) -> Result<Command, CliError> {
@@ -213,6 +298,107 @@ mod tests {
         for command in ["styles", "style", "--styles", "-s"] {
             assert_eq!(parse_str(&[command]), Ok(Command::Styles));
             assert!(parse_str(&[command, "extra"]).is_err());
+        }
+    }
+
+    #[test]
+    fn table_aliases_and_options_work() {
+        for command in ["table", "colortool", "ct"] {
+            assert_eq!(
+                parse_str(&[command]),
+                Ok(Command::Table {
+                    extended: false,
+                    compact: false
+                })
+            );
+        }
+        for flag in ["--all", "--allcolors", "--bright", "-a"] {
+            assert_eq!(
+                parse_str(&["table", flag, "--compact"]),
+                Ok(Command::Table {
+                    extended: true,
+                    compact: true
+                })
+            );
+        }
+        for args in [
+            vec!["table", "extra"],
+            vec!["table", "--all=yes"],
+            vec!["table", "--compact", "extra"],
+        ] {
+            assert!(parse_str(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn codes_aliases_and_compact_option_work() {
+        for command in ["codes", "colortest", "colortest-16b", "16b"] {
+            assert_eq!(parse_str(&[command]), Ok(Command::Codes { compact: false }));
+            assert_eq!(
+                parse_str(&[command, "--compact"]),
+                Ok(Command::Codes { compact: true })
+            );
+            assert!(parse_str(&[command, "--all"]).is_err());
+        }
+    }
+
+    #[test]
+    fn rate_parse_accepts_area_selection_flags() {
+        let all = Command::Rate {
+            prompt: true,
+            htop: true,
+            mc: true,
+        };
+        assert_eq!(parse_str(&["rate"]), Ok(all));
+        assert_eq!(
+            parse_str(&["rate", "--prompt"]),
+            Ok(Command::Rate {
+                prompt: true,
+                htop: false,
+                mc: false
+            })
+        );
+        assert_eq!(
+            parse_str(&["rate", "--htop"]),
+            Ok(Command::Rate {
+                prompt: false,
+                htop: true,
+                mc: false
+            })
+        );
+        assert_eq!(
+            parse_str(&["rate", "--mc"]),
+            Ok(Command::Rate {
+                prompt: false,
+                htop: false,
+                mc: true
+            })
+        );
+        assert_eq!(
+            parse_str(&["rate", "--prompt", "--htop"]),
+            Ok(Command::Rate {
+                prompt: true,
+                htop: true,
+                mc: false
+            })
+        );
+        assert_eq!(
+            parse_str(&["rate", "--mc", "--prompt"]),
+            Ok(Command::Rate {
+                prompt: true,
+                htop: false,
+                mc: true
+            })
+        );
+        assert_eq!(parse_str(&["rate", "--prompt", "--htop", "--mc"]), Ok(all));
+        for args in [
+            vec!["rate", "--verbose"],
+            vec!["rate", "extra"],
+            vec!["rate", "--prompt=yes"],
+            vec!["rate", "--prompt", "--prompt"],
+            vec!["rate", "--prompt", "--htop", "--htop"],
+        ] {
+            assert!(parse_str(&args).is_err(), "expected an error for {args:?}");
         }
     }
 

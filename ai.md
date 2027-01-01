@@ -6,36 +6,51 @@ decisions that are easy to break accidentally.
 
 ## Current state
 
-- Version: `0.1.0`
+- Version: `0.2.0`
 - Binary: `show-colors.exe`
 - Target: `x86_64-pc-windows-gnu` (configured in `.cargo/config.toml`)
 - Dependencies: **none** (`crossterm` was deliberately removed)
 - Source of truth for palette colors: whatever Windows Terminal applies to the
   currently active tab/profile. The `styles` card additionally resolves the
   active profile's scheme metadata (read-only) for foreground, selection,
-  background and cursor style samples.
-- Views: live palette (`-c`), style card (`styles`), htop-like, mc-like
-- Color depths: 16 and 256 for htop/mc; `-c` and `styles` always show live 16
-- Evaluation: by eye only
-- Tests: 59 console-independent unit tests (`cargo test --offline`)
+  background and cursor style samples. `rate` resolves the full scheme
+  (foreground, background, all 16 palette slots) and the profile's
+  `intenseTextStyle` for its contrast checks. `-c`, `table`, and `codes` resolve
+  just the scheme name for their optional plain `Theme:` header.
+- Views: live palette (`-c`), style card (`styles`), color matrix (`table`),
+  escape-code table (`codes`), readable-text rating (`rate`), htop-like,
+  mc-like
+- Color depths: 16 and 256 for htop/mc; `-c`, `styles`, `table`, and `codes`
+  always show live 16. `rate` scores the 16-color htop/mc fixtures only.
+- Evaluation: visual inspection by eye; the explicit `rate` command adds a
+  text-contrast reference percentage. Visual views never display a score.
+- Tests: 93 console-independent unit tests (`cargo test --offline`)
 - Release artifact: `target/x86_64-pc-windows-gnu/release/show-colors.exe`;
   a convenience copy is kept at `dist/show-colors.exe` (ignored by Git)
 
 ## Product contract (do not silently change these)
 
 1. **Palette colors come from the active terminal; chrome metadata is a
-   read-only lookup.** `-c`, htop, and mc use ANSI indexes only and never parse
-   Windows Terminal settings. The `styles` card may resolve the active profile's
-   scheme metadata from `settings.json` and scheme fragments for its
-   foreground/selection/cursor style samples. It never writes Windows Terminal
-   configuration, never loads arbitrary theme files, and falls back to live ANSI
-   samples if metadata cannot be resolved.
+   read-only lookup.** `-c`, `table`, `codes`, htop, and mc use ANSI indexes only
+   to paint palette cards/cells. `-c`, `table`, and `codes` may read only the
+   active profile's resolved scheme name for a plain `Theme:` header; htop and mc
+   never parse Windows Terminal settings. The `styles` card may resolve scheme
+   metadata from `settings.json` and fragments for its foreground/selection/
+   cursor style samples. `rate` may resolve the full scheme (plus embedded
+   built-ins) for contrast calculation. None writes Windows Terminal
+   configuration or loads arbitrary theme files. The card falls back to live
+   ANSI samples if its metadata cannot be resolved; `-c`/tables omit the theme
+   header if only the name cannot be resolved; `rate` reports that no rating was
+   calculated rather than inventing one.
 2. **Keep index-only rendering where it belongs.** `Style` and the Canvas views
-   must not contain RGB. Palette cards, htop, and mc must emit only indexed
-   colors. The only allowed truecolor is `CardStyle::Rgb` in `style_card.rs`,
-   and only from the resolved scheme's `foreground`, `selectionBackground`, and
-   `cursorColor` metadata. Ribbon and swatch colors stay live ANSI indexes.
-   Tests enforce both the fallback no-RGB path and the expected themed RGB SGR.
+   must not contain RGB. Palette cards, `table`, `codes`, htop, and mc must emit
+   only indexed colors. The only allowed rendered truecolor is `CardStyle::Rgb`
+   in `style_card.rs`, and only from the resolved scheme's `foreground`,
+   `selectionBackground`, and `cursorColor` metadata. Ribbon and swatch colors
+   stay live ANSI indexes. `rate.rs` computes with theme `Rgb` values and prints
+   hex text, but emits no ANSI color. The optional theme-name headers in `-c`,
+   `table`, and `codes` are plain default text, never RGB or ANSI-styled. Tests
+   enforce both the fallback no-RGB path and the expected themed RGB SGR.
 3. **Colors come from indexes, attributes, and default-color inheritance.**
    `None` foreground/background means "use the active theme's default
    foreground/background". Most htop surfaces and the mc hint/prompt/HUD rely on
@@ -46,9 +61,18 @@ decisions that are easy to break accidentally.
    defines only the first 16 slots. Extended colors use the terminal's fixed
    xterm-compatible palette. The 256-color views are partly tests of that fixed
    palette, not pure theme previews.
-6. **No scoring or pass/fail UI.** The user explicitly wants to judge palettes
-   by eye. Do not add contrast warnings, grade badges, filtering, or blocking
-   dialogs unless asked for a separate feature.
+6. **Scoring is explicit, text-only, and confined to `rate`.** The user wants
+   to judge the visual views by eye, so never overlay scores, contrast badges,
+   warnings, filtering, or blocking dialogs on them. Only the explicit `rate`
+   command calculates a rating. Keep the base weights visible and fixed at
+   prompt 40% / htop 40% / mc 20%. `--prompt`, `--htop`, and `--mc` select any
+   non-empty subset; when areas are skipped, renormalize the selected base
+   weights proportionally and print the effective weights. No flags means all
+   three areas. Per-area scores are `100 × passes / checks`.
+   Pass is `>= 4.5:1`; `3.00–4.49:1` is marginal and is **not** a pass; below
+   `3.00:1` fails. Prompt has 13 checks, htop 11, mc 21, all text pairs based on
+   the 16-color fixtures. The 256-color variants are excluded. The result is a
+   reference readability estimate, not an accessibility certification.
 7. **Zero third-party crates is intentional.** Console FFI, rendering, CLI, and
    color serialization are local. Adding a dependency should be a deliberate
    decision, not a convenience. The build currently works offline.
@@ -68,6 +92,22 @@ decisions that are easy to break accidentally.
     `"bright"`, whereas classic-color SGR 1 would lose its bold face under that
     setting. Do not "simplify" this back to ANSI default foreground; the user
     explicitly reported that sample as not bold.
+11. **The color matrix stays an ANSI-correct ColorTool layout, not a clone of
+    ColorTool's console API.** The default legacy table must reproduce the
+    local ColorTool 2019 geometry exactly where practical: 79 columns, labels
+    left-aligned in the 8-column tab-stop field, `gYw` at columns
+    10,18,…,74, and `40m`–`47m` headers at 18,26,…,74. Cell colors must come from
+    the literal SGR codes in the labels, never from RGB or legacy
+    `ConsoleColor` calls. `--all`/`--bright` selects the 17×17 bright variant.
+12. **Tables are width-guarded and offer compact mode explicitly.** `table` and
+    `codes` are print-only and use live ANSI cells only. They may call
+    `theme::load_scheme_name()` only for an optional plain `Theme:` header; they
+    must never use metadata/RGB to paint cells.
+    Regular widths are 79 (legacy table), 143 (16×16 table), and 69 (codes).
+    `--compact` widths are 50 (both table variants at their widest) and 45
+    (codes). Do not auto-switch to compact: the default prints a short guidance
+    message when the regular layout does not fit, suggesting `--compact` when
+    it fits. Redirected output (`terminal_width() == None`) bypasses the guard.
 
 ## Data flow
 
@@ -77,13 +117,32 @@ main.rs
        Palette
          -> palette::print_live_palette()
               -> console::terminal_width()
-              -> palette::render_palette(width) -> ANSI text on normal screen
+              -> theme::load_scheme_name() (read-only best effort)
+              -> palette::render_palette(width, name.as_deref())
+              -> ANSI cards + plain optional header on normal screen
        Styles
          -> style_card::print_styles()
               -> console::terminal_width()
               -> theme::load_active_theme() (read-only best effort)
               -> style_card::render_styles(width, theme.as_ref())
               -> ANSI text on normal screen
+       Table { extended, compact }
+         -> color_table::print_colortool_table(extended, compact)
+              -> console::terminal_width() (Option)
+              -> theme::load_scheme_name() (read-only best effort)
+              -> color_table::render_colortool_table(width, variant, compact, name.as_deref())
+              -> ANSI table + plain optional header on normal screen
+       Codes { compact }
+         -> escape_table::print_escape_table(compact)
+              -> console::terminal_width() (Option)
+              -> theme::load_scheme_name() (read-only best effort)
+              -> escape_table::render_escape_table(width, compact, name.as_deref())
+              -> ANSI table + plain optional header on normal screen
+       Rate { prompt, htop, mc }
+         -> rate::print_rate(rate::RateSelection { prompt, htop, mc })
+              -> theme::load_rating_theme() (read-only best effort)
+              -> rate::rate_theme(&theme, selection) -> rate::render_report(&report)
+              -> plain text on normal screen (or explicit unavailable message)
        Screen { kind, depth }
          -> app::run_screen()
               -> console::Session::enter() (raw input, VT output, alternate screen)
@@ -101,8 +160,10 @@ main.rs
 
 There is one style model, one cell buffer, and one event loop for both
 interactive views. htop and mc differ only in their fixtures and layout code.
-The print-only views (`-c` and `styles`) build ANSI strings directly on the
-normal screen and never enter the alternate screen.
+The print-only views (`-c`, `styles`, `table`, `codes`, and `rate`) write directly
+to the normal screen and never enter the alternate screen. `rate` emits plain
+text with no ANSI styling; the other print-only views use ANSI for colors but
+keep any `Theme:` header plain.
 
 ## File map
 
@@ -113,9 +174,13 @@ normal screen and never enter the alternate screen.
 | `src/ansi.rs` | `Style` (palette indices + modifiers), SGR serializer, ANSI role names. |
 | `src/canvas.rs` | `Canvas` grid, `Cell`, borders, clipping text helpers, full-frame ANSI writer. |
 | `src/console.rs` | All Windows-specific FFI: console modes, size, raw input, keys, alternate screen, panic/Drop restoration. |
-| `src/palette.rs` | Non-interactive `-c` palette cards and their layout/tests. |
+| `src/palette.rs` | Non-interactive `-c` palette cards, optional plain theme-name header, and layout/tests. |
 | `src/style_card.rs` | Non-interactive `styles` card: live ribbon/swatches, `CardStyle` samples, 80-column proportional layout, fallback/themed notes, tests. |
-| `src/theme.rs` | Zero-dependency JSONC parser and read-only active-profile scheme lookup for `selectionBackground`, `cursorColor`, foreground, and scheme name. |
+| `src/color_table.rs` | Non-interactive `table` ColorTool-style legacy/bright matrices, ANSI SGR cells, optional plain theme header, width guards, and compact layout. |
+| `src/escape_table.rs` | Non-interactive `codes` colortest-16b layout, regular/bold rows, optional plain theme header, width guards, and compact four-column halves. |
+| `src/rate.rs` | `rate`: WCAG contrast math, prompt/htop/mc check definitions, `RateSelection` area-subset weights, plain-text report, unavailable message. |
+| `src/theme.rs` | Zero-dependency JSONC parser and read-only active-profile scheme lookup. Provides the name-only `load_scheme_name` for `-c`/`table`/`codes`, `ThemeMeta` for `styles`, `RatingTheme` (full palette + bold handling) for `rate`, and built-in fallback. |
+| `src/builtin_schemes.json` | Embedded Windows Terminal 1.25 built-in schemes: name, foreground/background, all 16 palette colors, and some selection/cursor colors. |
 | `src/app.rs` | Interactive event loop and pure key-action logic. |
 | `src/views/mod.rs` | `ScreenState`, minimum sizes, page/dialog/HUD composition, HUD text, small-terminal fallback. |
 | `src/views/htop.rs` | htop-like palettes, meters, process fixture/table, function bar, sort dialog. |
@@ -206,16 +271,26 @@ Tests assert both notes and the expected truecolor SGR for a sample theme.
 
 Why this module exists: a terminal application normally cannot ask its terminal
 for selection/cursor chrome colors. Windows Terminal exposes only the active
-profile ID as environment data. The `styles` card needs the scheme's real foreground,
-`selectionBackground`, and `cursorColor` to fix two visual problems the user
-reported: the ANSI-only selection approximation was wrong, and a classic-color
-SGR 1 sample is not bold when the profile uses `intenseTextStyle: "bright"`.
+profile ID as environment data. The `styles` card needs the scheme's real
+foreground, `selectionBackground`, and `cursorColor` to fix two visual problems
+the user reported: the ANSI-only selection approximation was wrong, and a
+classic-color SGR 1 sample is not bold when the profile uses
+`intenseTextStyle: "bright"`. The `rate` command additionally needs the complete
+scheme (foreground, background, and all 16 ANSI colors) plus that profile's
+`intenseTextStyle`. `-c`, `table`, and `codes` need only the matched scheme's
+name for their plain header.
 
-`theme::load_active_theme() -> Option<ThemeMeta>` is the entry point:
+There are three public entry points:
 
-- It requires `WT_SESSION` or `WT_PROFILE_ID` in the environment; outside
-  Windows Terminal it returns `None` without touching any files.
-- It checks Store stable/preview package settings locations
+- `theme::load_active_theme() -> Option<ThemeMeta>` for `styles`.
+- `theme::load_rating_theme() -> Option<RatingTheme>` for `rate`.
+- `theme::load_scheme_name() -> Option<String>` for `-c`, `table`, and `codes`.
+
+All three use `load_with` and follow the same read-only lookup:
+
+- They require `WT_SESSION` or `WT_PROFILE_ID` in the environment; outside
+  Windows Terminal they return `None` without touching any files.
+- They check Store stable/preview package settings locations
   (`%LOCALAPPDATA%\Packages\Microsoft.WindowsTerminal*\LocalState\settings.json`)
   and unpackaged `%LOCALAPPDATA%\Microsoft\Windows Terminal*\settings.json`
   (plus a `LocalState\settings.json` variant), in that order.
@@ -223,9 +298,10 @@ SGR 1 sample is not bold when the profile uses `intenseTextStyle: "bright"`.
   collects `.json` files under a sibling `Fragments/` directory (depth ≤ 4), and
   tries to resolve the current profile's scheme.
 - The first candidate that resolves wins. If none resolves, the card falls back
-  to ANSI samples.
+  to ANSI samples, `-c`/`table`/`codes` omit their theme header, and `rate`
+  reports that no rating was calculated.
 
-Resolution details (`resolve_theme`, testable with parsed `Json` documents):
+Shared resolution details (testable with parsed `Json` documents):
 
 1. `documents[0]` is the main settings file. `profile_parts` accepts both the
    modern `profiles: { defaults, list }` form and the legacy `profiles: [...]`
@@ -235,16 +311,70 @@ Resolution details (`resolve_theme`, testable with parsed `Json` documents):
    use another profile's scheme.
 3. When no profile ID is present, the tool falls back to `defaultProfile`.
 4. The scheme name is the profile's `colorScheme`, else
-   `profiles.defaults.colorScheme`. Lookup is case-insensitive through
-   `schemes` arrays in the main document and all fragment documents.
-5. `theme_from_scheme` requires `name`, `foreground`, and `selectionBackground`.
-   `cursorColor` defaults to `foreground` when omitted (matching Windows
-   Terminal's scheme behavior), but if `selectionBackground` is absent we return
-   `None` so the card can use its honest fallback rather than inventing chrome.
+   `profiles.defaults.colorScheme`.
+5. `lookup_scheme` is case-insensitive and checks `schemes` arrays in the main
+   document, then all fragment documents. If no document defines the name it
+   falls back to `builtin_scheme` from `builtin_schemes.json`. A scheme defined
+   in settings/fragments wins over the built-in table, even if incomplete.
+
+`locate_scheme` performs profile inheritance and lookup and returns
+`(profile, defaults, scheme)`; all three resolvers use that same path so they
+name the same scheme.
+
+The three consumers require different fields:
+
+- `resolve_scheme_name` (for `-c`/`table`/`codes`) requires only the resolved
+  scheme's `name`. The scheme may lack `selectionBackground`, cursor, or palette
+  entries and still be named.
+- `resolve_theme` / `theme_from_scheme` (for `styles`) require `name`,
+  `foreground`, and `selectionBackground`. `cursorColor` defaults to
+  `foreground` when omitted (matching Windows Terminal's scheme behavior), but
+  if `selectionBackground` is absent we return `None` so the card can use its
+  honest fallback rather than inventing chrome.
+- `resolve_rating_theme` / `rating_theme_from_scheme` (for `rate`) require
+  `name`, `foreground`, `background`, and all 16 palette keys. Selection and
+  cursor colors are irrelevant to text-pair scoring.
 
 `ThemeMeta` contains `scheme_name`, `foreground`, `selection_background`, and
-`cursor_color` as `Rgb { r, g, b }`. `Rgb::from_hex` accepts `#RRGGBB` or
-`RRGGBB`; malformed lengths/hex are rejected.
+`cursor_color` as `Rgb { r, g, b }`. `RatingTheme` contains `scheme_name`,
+`foreground`, `background`, `palette: [Rgb; 16]`, and `bold_bright`.
+`Rgb::from_hex` accepts `#RRGGBB` or `RRGGBB`; malformed lengths/hex are
+rejected.
+
+### Scheme-name header in `-c`, `table`, and `codes`
+
+Those print functions resolve `theme::load_scheme_name()` and pass
+`Option<&str>` into their renderer. A resolved name produces one plain line:
+
+```text
+Theme: <scheme name>
+```
+
+- Palette (`-c`): the plain line sits directly below the bold title and above
+  the "Live swatches..." line. When unresolved, no line is printed.
+- `table`: the line and a following blank line precede the matrix or any
+  too-narrow guidance message. When resolved, it adds two lines before the
+  table; the matrix geometry is unchanged.
+- `codes`: the line and a following blank line precede the title/explanation or
+  any too-narrow guidance message. Without a resolved name, the previous
+  leading blank line is retained.
+
+The header must emit no ANSI color and must never become an RGB swatch. The
+renderers still paint every palette card/cell from live ANSI indexes. Tests
+cover resolved and unresolved headers, plain styling, unchanged table geometry,
+and header presence with width guidance.
+
+`intense_brightens` resolves `intenseTextStyle` from the active profile, then
+`profiles.defaults`, with `"bright"` as the fallback. `"bright"` and `"all"` set
+`bold_bright = true`; `"bold"` and `"none"` set it false. The comparison is
+case-insensitive.
+
+`builtin_schemes.json` is an embedded copy of Windows Terminal
+`v1.25.3551.0`'s 16 built-in schemes (Dimidium, Ottosson, Campbell, Campbell
+Powershell, Vintage, One Half Dark/Light, Solarized Dark/Light, Tango Dark/Light,
+Dark+, VSCode Dark/Light Modern, CGA, IBM 5153). All 16 have complete rating
+palettes. The file is data, not a general theme-file loader; users cannot point
+the tool at arbitrary theme files.
 
 The JSONC reader is small and dependency-free:
 
@@ -261,8 +391,114 @@ Tests in `theme.rs` cover RGB parsing, JSONC comments/trailing commas/escapes,
 invalid input, active GUID lookup, brace/case normalization, defaults
 inheritance, default-profile fallback, unknown-profile refusal, fragment
 schemes, missing selection fallback, omitted cursorColor defaulting to
-foreground, and legacy profile arrays. If Windows Terminal changes its settings
-schema, update this module and add tests before changing the card.
+foreground, legacy profile arrays, complete palettes for every embedded scheme,
+built-in Campbell fallback, `intenseTextStyle` inheritance/defaults, and a
+name-only lookup that succeeds for an incomplete scheme and uses the
+default-profile/built-in path. If Windows Terminal changes its settings schema,
+update this module and add tests before changing the card or rating.
+
+## Readability rating (`rate.rs`)
+
+`show-colors.exe rate` (no aliases) prints a plain-text rating and returns to
+the prompt. It optionally accepts `--prompt`, `--htop`, and `--mc`; no flags
+means all three, while any flags select only that non-empty subset. It never
+enters the alternate screen, emits no ANSI color, and has no width guard or
+compact variant. `print_rate(selection)` resolves
+`theme::load_rating_theme()`, calls `rate_theme(&theme, selection)`, and renders
+the report; on resolution failure it prints `unavailable_message()` and returns
+normally.
+
+### Scoring contract
+
+- Base weights: `PROMPT_WEIGHT = 0.40`, `HTOP_WEIGHT = 0.40`, `MC_WEIGHT = 0.20`.
+- `RateSelection { prompt, htop, mc }` is carried in
+  `RatingReport.selection`. With no flags all three are true. With flags, at
+  least one is true; `cli::parse_rate_args` rejects unknown and repeated flags.
+- Effective weights renormalize the selected subset: for each selected area,
+  `base_weight / sum(selected base weights)`. All three gives 40/40/20;
+  prompt+htop gives 50/50; prompt+mc or htop+mc gives 66.7/33.3; a single area
+  gets 100%. Unselected areas get weight 0 and are omitted from the report.
+- Per-app score: `100 × passed / total`; each check counts equally within its
+  area. The overall score is the weighted sum of the *selected* area
+  percentages using the effective weights, not a pooled pass count.
+- Thresholds: pass at `>= 4.5:1`; marginal from `3.0` up to (not including)
+  `4.5`; fail below `3.0`. Marginal checks are listed but never counted as
+  passes.
+- Ratios use WCAG 2.x sRGB relative luminance:
+  `(lighter_luminance + 0.05) / (darker_luminance + 0.05)`. Threshold decisions
+  use the unrounded `f64`; display rounds ratios to two decimals and percentages
+  to one.
+- Every check is a text pair and uses the same 4.5 target (bold labels/buttons
+  get no large-text allowance). Non-text controls and boundaries are not scored.
+- Only the 16-color prompt/htop/mc semantics are rated. `htop --colors 256` and
+  `mc --colors 256` are excluded because they are not stock Ubuntu defaults.
+
+### Check definitions
+
+`CheckDef` holds a static label, `fg`/`bg` as `Slot::{Default, Index(u8)}`, and a
+`bold` flag. `CheckResult` records the resolved RGB pair, ratio, and status;
+`AppResult` holds `name`, `passed`, `total`, and the checks. Labels are stable
+identifiers in the report and tests.
+
+- `PROMPT_CHECKS` (13): `Default text` (default fg/bg), then base and bright
+  red/green/yellow/blue/purple/cyan accents on the default background. Neutral
+  black/white/brightBlack/brightWhite are intentionally excluded. This is not
+  the user's actual shell prompt.
+- `HTOP_CHECKS` (11): default process text; header (black on green);
+  selection/function bar (black on cyan); function-key labels (white on default,
+  matching htop's `FUNCTION_KEY`); cyan meter labels/MB values; bold cyan
+  values/process names; green run-state/GB values; bold green running
+  tasks/thread names; red high-priority text; bold red error/D-state text;
+  magenta kernel-thread names.
+- `MC_CHECKS` (21): panel text and header; selection/inputs/buttons; top menu
+  and menu hotkeys; dialog text, hotkeys/title, and hotkey focus; unchanged
+  input; function-key labels; and file highlights for directories, documents,
+  executables, archives, images, databases/broken links, temporary files,
+  special files, media, source files, and core dumps.
+
+These pairs must stay aligned with the 16-color fixtures in
+`views/htop.rs` and `views/mc.rs` (they are not independent design choices).
+For example, mc's `lightgray` panel text is ANSI white slot 7, not the theme's
+default foreground. If a fixture role changes, update its check and the
+expected ratios/tests rather than leaving `rate` to describe an old pair.
+
+### Bold handling
+
+`resolve_check` uses the base palette slot for a bold check when `bold_bright`
+is false, and slot `index + 8` when it is true and the base slot is below 8.
+This affects only the three bold htop checks (cyan 6→14, green 2→10, red 1→9).
+`bold_bright` comes from the active profile's `intenseTextStyle` (falling back to
+`profiles.defaults`, then `"bright"`), set for `"bright"` and `"all"` and unset
+for `"bold"` and `"none"`. The report states the resolved handling so a reader
+can see whether bold accents were modelled as bright. The mc checks are all
+non-bold. Prompt accents are explicit base/bright pairs, so they are unaffected.
+
+### Report and unavailable path
+
+`RatingReport::selected_apps` filters the three app results by `selection`;
+both the score block and failure list iterate only those areas.
+
+`render_report` writes CRLF-separated plain text: scheme name, bold handling,
+the effective weights of selected areas, overall percentage, each selected
+area's percentage and pass count, then only selected checks below 4.5 with
+`[marginal]` or `[fail   ]`, area, label, hex foreground/background, and ratio.
+The weights line is ordered prompt/htop/mc and omits skipped areas. It formats
+whole percentages without decimals (`40%`, `50%`, `100%`) and fractional
+weights to one decimal (`66.7%`, `33.3%`). If none are below 4.5 it says so. The
+footer states the target/boundaries and that this is a reference rating for
+opaque text pairs, not an accessibility certification.
+
+If `theme::load_rating_theme()` returns `None`, `unavailable_message` explains
+that the profile/scheme metadata could not be resolved and includes
+`No rating was calculated.`; it must never show a fake percentage. This path is
+normal completion, not an error exit.
+
+`rate.rs` has unit tests with a synthetic Oceanic-Next `RatingTheme`, including
+known contrast ratios and representative pass/marginal/fail checks, bold
+resolution, base weights, every subset's effective weights (including
+prompt+htop 50/50 and 66.7/33.3 splits), the 13/11/21 counts, report
+fields/status spelling, omission of skipped areas and their failures, and an
+unavailable message with no score.
 
 ## Styles card (`style_card.rs`)
 
@@ -329,6 +565,131 @@ layout cap, or a note, update these tests, README, and this section.
 Do **not** turn the ribbon into a fixed RGB or 256-color rainbow here. A smooth
 truecolor spectrum would be a separately labeled terminal-capability test and
 would violate this module's live-theme contract.
+
+## Color matrix (`color_table.rs`)
+
+`table` (aliases `colortool`, `ct`) prints a foreground × background matrix
+using only `ansi::Style` for its cells, with no RGB. It calls
+`theme::load_scheme_name()` only for an optional plain theme header. It is a
+separate module because it has two layout variants and stricter geometry/width
+rules.
+
+### Variants and data
+
+- `Command::Table { extended, compact }`; `extended == false` is the default.
+- `Variant::Legacy` rows (18): `m`, `1m`, then for each base 0–7 both
+  `30+base` m (normal) and `1;30+base` m (bold). Columns (9): blank header for
+  the default background, then `40m`–`47m`. Data cells use base foreground
+  0–7 (+ SGR bold on the `1;3xm` rows, default fg for `m`/`1m`) on background
+  None or 0–7.
+- `Variant::Extended` rows (17): `39m` (default fg), then for each base 0–7:
+  `30+base` m and `90+base` m. Columns (17): `49m` (default bg), then for each
+  base 0–7: `40+base` m and `100+base` m. Foregrounds map to slots 0–15 and
+  backgrounds to slots 0–15. This is the `--all` / `-a` / `--allcolors` /
+  `--bright` variant.
+- Every data cell shows `gYw`. Labels/headers use no row/column styles; headers
+  are written as plain text (no SGR at all). Every cell emits its own
+  `Style::sgr()`, sample, and `RESET`, so no color can leak to the next cell or
+  prompt.
+- Keep labels exactly as printed in the references. They deliberately expose
+  old and new SGR spellings (`1;30m` vs `90m`) rather than normalizing them.
+- The `1;3xm` rows intentionally use classic base colors + SGR bold, so profile
+  `intenseTextStyle` controls whether they brighten, become bold, or both. Do
+  not switch these rows to explicit bright slots or the RGB bold workaround.
+
+### Geometry
+
+`Layout::for_mode(compact)` holds `label_text_width`, `label_gap`, `cell_width`,
+`cell_gap`; total width is
+`label_text_width + label_gap + columns*cell_width + (columns-1)*cell_gap`.
+
+| Mode | label field | cell width | gap | total |
+| --- | --- | --- | --- | --- |
+| Regular | 8, left-aligned (ColorTool tab-stop field) | 7 | 1 | legacy 79; extended 143 |
+| Compact | 6, left-aligned | 4 | 1 | legacy 50; extended max 50 |
+
+Regular legacy geometry is verified against the local `ColorTool.exe -c`
+(expanded with 8-column tabs): `gYw` positions `[10, 18, 26, 34, 42, 50, 58,
+66, 74]`, headers `40m`–`47m` at `[18, 26, …, 74]`, and lines 79 cells wide.
+ColorTool paints via Win32 `ConsoleColor`; this tool uses the literal ANSI SGR
+in each label. Matching geometry/labels is required; matching ColorTool's old
+console color behavior is explicitly **not**. `tests` in `color_table.rs` lock
+the geometry. A resolved theme inserts a plain `Theme: <name>` line plus a blank
+line before the matrix, adding two lines without changing any matrix geometry.
+
+### Width handling and compact sections
+
+- `print_colortool_table` passes `console::terminal_width()` as an `Option` and
+  the resolved scheme name. `None` window width means redirected output: render
+  the requested layout with no guard.
+- `render_colortool_table(window_width, variant, compact, theme_name)` compares
+  the window against `required_width(variant, compact)`:
+  - Legacy regular 79; extended regular 143.
+  - Compact legacy 50; compact extended uses 50 because its widest section
+    (normal backgrounds) is 50.
+- If it does not fit, the function returns guidance (no table), preceded by the
+  plain theme heading when a name resolved:
+  - if regular does not fit but compact would, it says "Retry with --compact"
+    and gives the compact width;
+  - if neither fits, it tells the user how wide the window must be and mentions
+    `--compact`;
+  - if already compact, it tells the user to widen.
+- Regular extended uses one 17-column matrix. Compact extended is split into
+  two stacked matrices: normal backgrounds (default + 40m–47m, 9 columns,
+  width 50) and bright backgrounds (100m–107m, 8 columns, width 45), separated
+  by one blank line. All 17 foreground rows repeat in both sections. This is
+  what keeps four-character code headers readable while fitting ≤50 columns.
+- Do not silently auto-select compact. The choice is an explicit flag; the
+  user approved this after asking for compact mode.
+
+Tests cover label sets/order, row counts, widths, exact ColorTool column
+positions, per-cell SGR codes, the extended bright slots, compact sectioning,
+fit/refusal messages, redirected output, optional plain theme headers, and
+absence of RGB/256-color codes.
+
+## Escape-code table (`escape_table.rs`)
+
+`codes` (aliases `colortest`, `colortest-16b`, `16b`) is a clean-room ANSI
+implementation of the `colortest-16b` / `colortable16.sh` layout. It uses only
+`ansi::Style` for its cells, with no RGB; `theme::load_scheme_name()` supplies
+only the optional plain theme header.
+
+- `print_escape_table` → `render_escape_table(window_width: Option<usize>,
+  compact, theme_name: Option<&str>)`.
+- Header text (kept in the constants `TITLE_1`, `TITLE_2`, `HEADER`):
+  with a resolved name, `Theme: <name>`, a blank line, then
+  `Table for 16-color terminal escape sequences.`,
+  `Replace ESC with \033 in bash.`, blank line,
+  `Background | Foreground colors`, then a dashed rule. Without a name, keep
+  the leading blank line before the title.
+- Normal rows: for each background 40m–47m, print a regular row (`30m`–`37m`)
+  and a bold row (`1;30m`–`1;37m`), each prefixed ` ESC[40m   | ` (with that
+  group's background number). Cells contain the literal colored text:
+  ` [30m  ` (regular, 7 cells) and ` [1;30m` (bold, 7 cells). After both rows
+  print a dashed rule. End with a blank line. No default-background row and no
+  bright backgrounds 100m–107m (unlike `table --all`).
+- Cell colors are `Style::fg_bg(base, bg)` for regular rows and the same
+  `.with_bold()` for bold rows. Every cell resets. Bold cells do **not** use
+  RGB; profile `intenseTextStyle` behavior is intentionally visible here.
+- Normal width is 69. Title 1 is 45 characters; header and dashes fit 69.
+- Compact width is 45. Each background has four colored rows:
+  regular 30–33, regular 34–37, bold 1;30–1;33, bold 1;34–1;37. Prefix stays
+  ` ESC[40m   | ` (13 cells); each compact cell is 8 cells wide:
+  ` [30m   ` (regular) and ` [1;30m ` (bold), four per line. 13 + 4×8 = 45.
+  This avoids run-together bold labels and still fits the longest title.
+- Width guard mirrors `table`: regular needs 69; compact needs 45.
+  A too-narrow regular window says "Retry with --compact" when 45+ columns are
+  available; otherwise it tells the user to widen. Compact says widen. `None`
+  (redirected output) bypasses the guard. A resolved theme header still precedes
+  any guidance message.
+- The reference screenshot's article title ("VSCode Theme for Windows
+  Terminal") and window title bar are not part of the command output. Only the
+  explanatory terminal text and table are reproduced.
+
+Tests cover text/cell sizes, exact title/header text, background groups,
+regular/bold row counts, literal code labels, SGR pairing, resets, compact
+45-column output, regular 69-column maximum, width guidance, optional plain
+theme headers, and no RGB/256-color codes.
 
 ## htop-like view
 
@@ -466,6 +827,14 @@ would violate this module's live-theme contract.
 `cli::parse` accepts:
 
 - `-c`, `--current`, `palette` → live palette; no extra arguments.
+- `styles` / `style` / `--styles` / `-s` → live style card; no extra arguments.
+- `table` / `colortool` / `ct` with optional `--compact` and the bright flag
+  aliases `--all`, `-a`, `--allcolors`, `--bright`; default is the legacy
+  ColorTool-style matrix, not bright.
+- `codes` / `colortest` / `colortest-16b` / `16b` with optional `--compact`.
+- `rate` with optional `--prompt`, `--htop`, and `--mc` area flags → readable
+  text rating. No flags selects all three; flags select their non-empty subset.
+  Repeated/unknown flags are rejected.
 - `htop` / `mc` with optional `--colors 16|256` or `--colors=16|256`;
   default 16; duplicate flags are rejected.
 - `-h`, `--help`, `help`, `-V`, `--version`, `version`.
@@ -598,6 +967,16 @@ SGR backgrounds for all 16 slots, fallback no `38;5;` / `48;5;` / RGB,
 attribute checks, wrapping, and the 80-column cap). Themed tests guard the
 expected truecolor RGB for bold/selection/cursor and both note variants.
 `theme.rs` tests guard JSONC parsing and active-profile metadata resolution.
+`color_table.rs` and `escape_table.rs` tests guard their label/layout
+geometry, ANSI-only SGR mapping, compact splitting, width guidance, and
+redirected-output behavior. The palette/table/codes tests also guard the
+optional plain `Theme:` header, including resolved vs unresolved names and
+header presence with width guidance. `rate.rs` tests guard WCAG math, status
+classification, base/effective weights for every area subset, counts, bold
+resolution, subset report formatting/scope, and the no-rating fallback;
+`theme.rs` additionally guards embedded built-ins, `intenseTextStyle`, and the
+name-only incomplete-scheme/default-profile path. README states the current test
+count; update it when adding tests.
 
 ### Manual terminal checklist (after UI/console changes)
 
@@ -614,23 +993,55 @@ Run in a **new test tab** inside Windows Terminal with a known active scheme:
    selection approximation. Check no color bleeds into the prompt. If the note
    says "app samples", metadata lookup failed; debug `theme.rs`/WT_PROFILE_ID.
 2. `show-colors.exe -c` — 16 cards, readable labels, no color bleeding into
-   the prompt; base/bright side by side at wide width.
-3. `show-colors.exe htop` — complete header/meters/table/function bar/HUD;
+   the prompt; base/bright side by side at wide width. When a scheme name
+   resolves, a plain `Theme: <name>` line appears below the title with no ANSI
+   styling.
+3. `show-colors.exe table` — 79-column legacy matrix: 18 foreground rows,
+   default + 40m–47m columns, left-aligned labels, samples at columns
+   10/18/…/74, default-colored headers, and every cell resets. Run the local
+   `ColorTool.exe -c` for label geometry; colors should be compared as
+   ANSI-correct semantics, not ConsoleColor parity. A resolved name adds a plain
+   `Theme: <name>` line plus a blank line above the matrix without shifting any
+   column.
+4. `show-colors.exe table --all` on a window narrower than 143 columns should
+   print guidance, not a broken table. On a wide window verify the 17×17
+   default/30–97 × 40–47/100–107 labels and cell colors. `table --compact`
+   (legacy) must fit 50 columns; `table --bright --compact` / `table -a
+   --compact` must show two stacked sections at ≤50 columns.
+5. `show-colors.exe codes` — heading/explanation, header, eight background
+   groups with regular and bold rows, literal ANSI-code labels, 69-column max,
+   and clean resets. `codes --compact` must remain within 45 columns with four
+   colored lines per background; check no labels run together. A resolved name
+   adds a plain `Theme: <name>` line plus a blank line before the title.
+6. `show-colors.exe htop` — complete header/meters/table/function bar/HUD;
    selected row visible; table columns not overlapping at 80-ish columns.
-4. Press `c` — HUD changes to `256 colors`; gradients appear in meters; press
+7. Press `c` — HUD changes to `256 colors`; gradients appear in meters; press
    again to return.
-5. Press `d` — sort dialog appears with cyan border, header strip, selected
+8. Press `d` — sort dialog appears with cyan border, header strip, selected
    `CPU%` cell, and dim preview note; `d`/`Esc` closes it.
-6. Press `q` or `F10` — prompt returns, cursor is visible, colors are reset,
+9. Press `q` or `F10` — prompt returns, cursor is visible, colors are reset,
    and the previous normal screen is intact.
-7. `show-colors.exe mc --colors 256` — two panels with complete dates, fixed
-   dark skin colors, theme-colored hint/prompt/HUD; `d` shows the double-border
-   Copy dialog; `c` swaps to the blue 16-color panels while keeping the dialog;
-   close dialog and quit.
-8. Optionally shrink below the minimum to check the fallback; resize, then
-   resize back. This path is not covered by automated tests.
-9. Close only the test tab and leave other Windows Terminal tabs/windows as
-   they were.
+10. `show-colors.exe mc --colors 256` — two panels with complete dates, fixed
+    dark skin colors, theme-colored hint/prompt/HUD; `d` shows the double-border
+    Copy dialog; `c` swaps to the blue 16-color panels while keeping the dialog;
+    close dialog and quit.
+11. `show-colors.exe rate` — plain text, no ANSI color or alternate screen;
+    the scheme name matches the `styles` note, weights read
+    `prompt 40% | htop 40% | mc 20%`, category totals are 13/11/21 checks, and the
+    overall percentage matches `0.4*prompt + 0.4*htop + 0.2*mc`. Every pair
+    below 4.5:1 is listed with marginal/fail status and hex values. Under the
+    profile's bold handling, bold htop accents should use base or bright slots
+    accordingly. Then check subsets: `rate --prompt` shows only prompt at 100%
+    and equals the prompt percentage; `rate --prompt --htop` shows 50/50 and
+    their mean; `rate --prompt --mc` shows 66.7/33.3. Skipped areas must not
+    appear in the scores or failure list. Outside Windows Terminal (or with
+    unresolvable metadata), run
+    redirected output and confirm it says `No rating was calculated.` and shows
+    no fake percentage.
+12. Optionally shrink below the minimum to check the fallback; resize, then
+    resize back. This path is not covered by automated tests.
+13. Close only the test tab and leave other Windows Terminal tabs/windows as
+    they were.
 
 ## Recipes
 
@@ -663,6 +1074,33 @@ Run in a **new test tab** inside Windows Terminal with a known active scheme:
 - Update both depth branches and tests. If the real application/skin doesn't
   use that color, don't pretend it does; add a clearly labeled test variant or
   keep it out.
+
+### Changing the color tables
+
+- `color_table.rs` owns `Layout`, `Variant::{Legacy, Extended}`, row/column
+  specs, width checks, and the compact section split. If you change labels or
+  rows, update the expected row/column sets, widths, and geometry tests. Keep
+  the regular legacy geometry matching ColorTool's tab-expanded 79-column
+  layout unless the user explicitly asks to diverge.
+- Width constants are derived, not hardcoded in one place:
+  regular legacy 79, regular extended 143, compact legacy/extended 50, codes
+  regular 69, codes compact 45. Changing a cell width/label field changes all
+  of these; rerun narrow-window tests and update README.
+- Do not add automatic compact fallback. Regular too-narrow output must show
+  guidance and suggest `--compact` when it would fit. Redirected
+  (`window_width == None`) must always render the requested layout.
+- `escape_table.rs` owns title/header text, background/foreground loops, regular
+  vs bold labels, compact four-column row splitting, and width guidance. If you
+  change compact splitting, ensure titles still fit the 45-column compact
+  width and that every foreground code still appears once per background group.
+- Both tables use `ansi::Style` cells and reset after every cell. Their only
+  theme access is `theme::load_scheme_name()` for the optional plain `Theme:`
+  header. Never import `CardStyle`, `ThemeMeta`, or RGB into these modules, and
+  never color the header. Keep table geometry tests comparing the matrix body,
+  not the optional two-line header.
+- The reference `codes` output is from `colortest-16b` /
+  `colortable16.sh`; this is a clean-room layout reimplementation, not a copied
+  script. Keep the terminal content, not the article's branding/window chrome.
 
 ### Adding a new color depth (for example, truecolor preview)
 
@@ -701,30 +1139,59 @@ live `style_card.rs` palette path.
 ### Extending theme metadata
 
 - `theme.rs` reads the active scheme from Windows Terminal settings/fragments
-  only, and only when `WT_SESSION` or `WT_PROFILE_ID` is present. Keep it
-  read-only and best-effort.
+  or the embedded Windows Terminal built-in table, and only when `WT_SESSION`
+  or `WT_PROFILE_ID` is present. Keep it read-only and best-effort.
 - If you add a field to `ThemeMeta`, parse it in `theme_from_scheme`, add a
   synthetic-scheme test, pass it through `sample_groups`, and update both note
   variants and README if the note text changes.
-- Inline schemes in `settings.json` and fragment `schemes` arrays are supported.
-  Built-in schemes that are not present inline/fragments are not resolved and
-  should take the fallback path (do not guess values). If support for built-ins
-  is requested, add a lookup table with tests and update docs instead of
-  hardcoding colors in `style_card.rs`.
+- If you add a field needed by `rate`, update `RatingTheme`,
+  `rating_theme_from_scheme`, the check definitions, and the synthetic-theme
+  tests. Do not make `styles` require the full palette; the consumers have
+  separate completeness requirements.
+- The name-only path (`locate_scheme` / `resolve_scheme_name` /
+  `load_scheme_name`) must not require selection, cursor, or palette values.
+  `-c`, `table`, and `codes` only label the scheme; when that lookup returns
+  `None`, they omit the header instead of inventing a name. Keep the name-only
+  tests for incomplete schemes and default-profile/built-in resolution.
+- Theme-name headers are plain default text. Do not style them with ANSI or RGB,
+  and do not let them participate in table geometry. Palette places the line
+  under its title; tables/codes place it before a blank line and their body.
+- Inline schemes in `settings.json` and fragment `schemes` arrays take priority.
+  Built-ins are included in `builtin_schemes.json` and resolved by
+  `lookup_scheme` only when no document defines that name. Keep all 16 palette
+  keys plus foreground/background for every embedded scheme; a built-in without
+  a `selectionBackground` may still rate, while `styles` keeps its ANSI
+  fallback. Never hardcode built-in colors in `style_card.rs` or `rate.rs`.
+- When updating the embedded table, cite the Windows Terminal release/tag, add
+  or update the built-in palette/fallback tests, and update README/this file.
+  Do not invent missing colors or silently merge an old scheme with new values.
 - Resolve candidate settings paths in the order defined by
   `settings_candidates`. If the active profile GUID is not in a candidate,
-  `resolve_theme` returns `None`; never guess a different profile's scheme.
+  the resolver returns `None`; never guess a different profile's scheme.
 - The JSONC parser is deliberately small. If Windows Terminal introduces a
   value type the parser rejects, extend `Parser` and add a test; do not add a
   crate unless the user approves revisiting the zero-dependency rule.
 
-### Adding an automated metric
+### Changing the readability rating
 
-The current product explicitly excludes scores and linting. If asked later,
-put it behind an explicit flag/separate command and do not make theme views
-fail or overlay grades by default. Contrast depends on theme pairs actually
-used by a fixture, so compute it from the defined pairs/roles, not from a
-generic "all 16 colors look nice" score.
+- `rate` is the only scoring surface. Do not add contrast badges, warnings, or
+  gates to the visual views, and do not make the visual commands fail because
+  of a low rating.
+- Keep the weighting contract visible unless the user explicitly changes it:
+  base weights prompt 40%, htop 40%, mc 20%; the base constants stay fixed and
+  the report prints effective weights. For an area subset, renormalize selected
+  base weights by their sum; never leave a subset's weights summing to less
+  than 100% or include skipped areas in the overall score. Do not replace the
+  app percentages with a pooled pass count.
+- A check must describe a text pair that the 16-color fixture/document default
+  actually uses. If you add or change a fixture role, update its `CheckDef`,
+  labels, counts, tests, and README. Marginal remains a listed non-pass.
+- If the user requests extra scope (non-text boundaries, 256-color variants,
+  selection text, actual shell prompt parsing), treat it as a product decision:
+  explain the changed interpretation and update weights/docs/tests rather than
+  quietly mixing it into today's 45 text checks.
+- Keep `rate` ANSI-free. Its Rgb values are used for contrast and printed as hex,
+  never emitted as terminal color escapes.
 
 ### Changing the toolbar or HUD
 
@@ -747,7 +1214,15 @@ generic "all 16 colors look nice" score.
 
 - [ ] No RGB / `38;2` / `48;2` in `ansi.rs`, palette, htop, or mc.
       `CardStyle::Rgb` is allowed only in `style_card.rs` for scheme metadata
-      style samples.
+      style samples. `rate.rs` may compute with scheme `Rgb` values and print
+      hex text, but must emit no ANSI color.
+- [ ] `color_table.rs` and `escape_table.rs` paint cells only with ANSI slots,
+      no RGB or `38;5;`/`48;5;`, and reset after every cell. Their only theme
+      access is `load_scheme_name()` for an optional plain `Theme:` header.
+- [ ] `-c`, `table`, and `codes` show `Theme: <name>` only when the name resolves;
+      unresolved names leave no invented header. The header is uncolored, and
+      table/codes geometry tests measure the matrix body separately. `-c` keeps
+      its cards/samples live ANSI.
 - [ ] No >15 indexes in 16-color mode.
 - [ ] `styles` ribbon/swatches remain live ANSI; fallback output has no RGB or
       `38;5;`/`48;5;`; themed RGB comes only from `ThemeMeta`.
@@ -769,6 +1244,31 @@ generic "all 16 colors look nice" score.
       stress variant; mc 256 is modarin256).
 - [ ] Theme metadata lookup remains read-only, handles JSONC/fragments/profile
       inheritance, and falls back cleanly when the profile or scheme is missing.
+      Name-only lookup still works for an incomplete scheme and shares the
+      settings/fragments/built-in precedence.
+- [ ] `rate` stays a separate command; visual views remain score-free;
+      base weights are prompt 40 / htop 40 / mc 20. No area flags means all;
+      flags select a nonempty subset and selected base weights renormalize by
+      their sum. The report shows only selected areas, their effective weights,
+      and their failures. Repeated/unknown flags are rejected.
+      Thresholds are pass >=4.5, marginal 3.0–<4.5 (not a pass), fail <3.0;
+      check counts are 13/11/21 and only 16-color fixtures are scored.
+- [ ] Rate pairs still match `views/htop.rs` / `views/mc.rs`: mc panel text is
+      slot 7 on blue, htop bold checks resolve 6→14 / 2→10 / 1→9 only when
+      `intenseTextStyle` is `"bright"`/`"all"`, and function-key labels are
+      white on default.
+- [ ] Built-in fallback has complete palettes for all embedded schemes, never
+      overrides a matching settings/fragment scheme, and the unavailable-rate
+      path prints `No rating was calculated.` with no percentage.
+- [ ] `table` default still matches ColorTool's 79-column label/cell geometry
+      and label sets; extended `--all` covers 90–97/100–107; compact variants
+      fit 50 columns and stack the extended sections without run-together
+      headers.
+- [ ] `codes` regular fits 69 columns and compact fits 45 columns; compact
+      splits into four colored lines per background and never jams bold labels.
+- [ ] Table width guards: no wrapped table on too-narrow interactive windows;
+      guidance suggests `--compact`; redirected output has no guard; regular
+      mode is never auto-switched to compact.
 - [ ] Manual TUI changes rechecked in a real Windows Terminal tab, then close
       only the tab you opened.
 
@@ -793,6 +1293,19 @@ generic "all 16 colors look nice" score.
 - Windows Terminal change that renders SGR 1 as bold when used with RGB or
   256-index colors, even when intense text is configured as bright only:
   <https://github.com/microsoft/terminal/pull/18903>
+- Windows Terminal v1.25.3551.0 built-in scheme definitions embedded in
+  `builtin_schemes.json`:
+  <https://raw.githubusercontent.com/microsoft/terminal/v1.25.3551.0/src/cascadia/TerminalSettingsModel/defaults.json>
+- WCAG 2.2 contrast minimum and relative-luminance/contrast-ratio definitions
+  used by `rate`:
+  <https://www.w3.org/TR/WCAG22/#contrast-minimum>
+- ColorTool 2019 layout / pre-#12089 legacy table shape (the local
+  `ColorTool.exe` is version `1.0.1904.29002`):
+  <https://github.com/microsoft/terminal/pull/12089>
+- `colortest-16b` / `colortable16.sh` reference used for the `codes` layout:
+  <https://sources.debian.org/data/main/c/colortest/20110624-6/colortable16.sh>
+- The "VSCode Theme for Windows Terminal" reference article/screenshot:
+  <https://github.com/adstep/vscode-windows-terminal-theme>
 
 The README links the upstream files for users; this section records why the
 fixture colors were chosen. If a fixture is updated to track a newer upstream

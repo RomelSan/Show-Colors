@@ -1,12 +1,14 @@
 //! Non-interactive `show-colors -c` output.
 //!
 //! This intentionally mirrors ColorTool's "current color table" purpose while
-//! staying small: 16 live ANSI slots, with no theme parser or RGB values.
+//! staying small: 16 live ANSI slots. An optional theme-name header comes from
+//! read-only scheme metadata; no RGB values paint the cards.
 
 use std::io::{self, Write};
 
 use crate::ansi::{Style, ANSI_NAMES, RESET};
 use crate::console;
+use crate::theme;
 
 const CARD_WIDTH: usize = 36;
 const COLUMN_GAP: usize = 3;
@@ -16,7 +18,8 @@ const SWATCH_WIDTH: usize = 6;
 
 pub fn print_live_palette() -> io::Result<()> {
     let width = console::terminal_width().unwrap_or(100);
-    let output = render_palette(width);
+    let theme_name = theme::load_scheme_name();
+    let output = render_palette(width, theme_name.as_deref());
     // Restore the console mode only after the bytes above have been written.
     let _vt_guard = console::enable_vt_output()?;
     let stdout = io::stdout();
@@ -27,7 +30,7 @@ pub fn print_live_palette() -> io::Result<()> {
 
 /// Render the live palette. When the available width is at least 75 columns,
 /// base and bright variants are paired side by side.
-pub fn render_palette(width: usize) -> String {
+pub fn render_palette(width: usize, theme_name: Option<&str>) -> String {
     let two_columns = width >= TWO_COLUMN_WIDTH;
     let mut out = String::new();
 
@@ -35,6 +38,11 @@ pub fn render_palette(width: usize) -> String {
     out.push_str("show-colors | Active Windows Terminal palette");
     out.push_str(RESET);
     out.push_str("\r\n");
+    if let Some(name) = theme_name {
+        out.push_str("Theme: ");
+        out.push_str(name);
+        out.push_str("\r\n");
+    }
     out.push_str("Live swatches from the color scheme currently applied in this window.\r\n\r\n");
 
     if two_columns {
@@ -69,7 +77,7 @@ pub fn render_palette(width: usize) -> String {
 
     out.push_str("\r\n");
     out.push_str(
-        "Only ANSI 0-15 come from the active theme. No RGB values are read or emitted.\r\n",
+        "Swatches and samples use live ANSI 0-15; names come from read-only metadata when available.\r\n",
     );
     out
 }
@@ -128,7 +136,7 @@ mod tests {
 
     #[test]
     fn every_theme_slot_appears_once_in_a_card() {
-        let output = render_palette(100);
+        let output = render_palette(100, None);
         let plain = strip_ansi(&output);
         for (index, name) in ANSI_NAMES.iter().enumerate() {
             let marker = format!("{index:>2} {name}");
@@ -143,7 +151,7 @@ mod tests {
 
     #[test]
     fn two_columns_pair_base_and_bright_cards() {
-        let output = render_palette(75);
+        let output = render_palette(75, None);
         let plain = strip_ansi(&output);
         let first_row = plain
             .lines()
@@ -156,7 +164,7 @@ mod tests {
 
     #[test]
     fn narrow_output_uses_single_column_sections() {
-        let output = render_palette(74);
+        let output = render_palette(74, None);
         let plain = strip_ansi(&output);
         let first_row = plain
             .lines()
@@ -171,17 +179,32 @@ mod tests {
     #[test]
     fn output_never_uses_rgb_sequences_and_resets_at_the_end() {
         for width in [40, 74, 75, 120] {
-            let output = render_palette(width);
+            let output = render_palette(width, None);
             assert!(!output.contains("38;2;"));
             assert!(!output.contains("48;2;"));
             assert!(!output.contains("\x1b[38;5;"));
             assert!(!output.contains("\x1b[48;5;"));
-            assert!(output.ends_with("emitted.\r\n"));
+            assert!(output.ends_with("when available.\r\n"));
         }
-        let output = render_palette(100);
+        let output = render_palette(100, None);
         // Every swatch and sample closes its own style, so no card color can
         // bleed into the following card, the footer, or the user's prompt.
         assert_eq!(output.matches(RESET).count(), 16 * 2 + 2);
         assert_eq!(output.matches(SAMPLE_TEXT).count(), 16);
+    }
+
+    #[test]
+    fn theme_name_is_a_plain_header_when_resolved() {
+        let output = render_palette(100, Some("Oceanic-Next"));
+        let plain = strip_ansi(&output);
+        let lines: Vec<&str> = plain.lines().collect();
+        assert_eq!(lines[0], "show-colors | Active Windows Terminal palette");
+        assert_eq!(lines[1], "Theme: Oceanic-Next");
+        assert!(output.lines().any(|line| line == "Theme: Oceanic-Next"));
+        assert!(!output.contains("\x1b[38;2;"));
+        assert!(!output.contains("\x1b[48;2;"));
+
+        let without_name = render_palette(100, None);
+        assert!(!strip_ansi(&without_name).contains("Theme:"));
     }
 }

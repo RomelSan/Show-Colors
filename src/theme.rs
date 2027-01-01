@@ -14,6 +14,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb {
@@ -44,10 +45,60 @@ pub struct ThemeMeta {
     pub cursor_color: Rgb,
 }
 
+/// Full scheme data needed by the contrast rating. Unlike `ThemeMeta`, this
+/// does not require selectionBackground/cursorColor, so built-in themes with
+/// only a foreground, background, and 16-color palette can be rated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RatingTheme {
+    pub scheme_name: String,
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub palette: [Rgb; 16],
+    /// True when the active profile's `intenseTextStyle` brightens base colors
+    /// on SGR bold (`"bright"` or `"all"`; also the Windows Terminal default).
+    pub bold_bright: bool,
+}
+
+const PALETTE_KEYS: [&str; 16] = [
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "purple",
+    "cyan",
+    "white",
+    "brightBlack",
+    "brightRed",
+    "brightGreen",
+    "brightYellow",
+    "brightBlue",
+    "brightPurple",
+    "brightCyan",
+    "brightWhite",
+];
+
 /// Resolve the active profile's scheme when running inside Windows Terminal.
 /// Returns `None` outside Windows Terminal or when the scheme cannot be found
 /// with the required metadata.
 pub fn load_active_theme() -> Option<ThemeMeta> {
+    load_with(resolve_theme)
+}
+
+/// Resolve the active scheme for the readability rating, including built-in
+/// Windows Terminal schemes when no inline/fragment definition matches.
+pub fn load_rating_theme() -> Option<RatingTheme> {
+    load_with(resolve_rating_theme)
+}
+
+/// Resolve only the active scheme name. Unlike `ThemeMeta` and `RatingTheme`,
+/// this works even when the scheme does not define all colors, so the live
+/// palette views can label whatever scheme they can identify.
+pub fn load_scheme_name() -> Option<String> {
+    load_with(resolve_scheme_name)
+}
+
+fn load_with<T>(resolve: fn(&[Json], Option<&str>) -> Option<T>) -> Option<T> {
     let inside_terminal =
         env::var_os("WT_SESSION").is_some() || env::var_os("WT_PROFILE_ID").is_some();
     if !inside_terminal {
@@ -68,8 +119,8 @@ pub fn load_active_theme() -> Option<ThemeMeta> {
         };
         let mut documents = vec![settings];
         documents.extend(read_fragments(&settings_path));
-        if let Some(theme) = resolve_theme(&documents, profile_id.as_deref()) {
-            return Some(theme);
+        if let Some(value) = resolve(&documents, profile_id.as_deref()) {
+            return Some(value);
         }
     }
     None
@@ -167,7 +218,7 @@ fn find_profile<'a>(profiles: &[&'a Json], guid: &str) -> Option<&'a Json> {
     })
 }
 
-fn find_scheme<'a>(documents: &'a [Json], name: &str) -> Option<&'a Json> {
+fn lookup_scheme(documents: &[Json], name: &str) -> Option<Json> {
     for document in documents {
         let Some(schemes) = document.get("schemes").and_then(Json::as_array) else {
             continue;
@@ -178,11 +229,28 @@ fn find_scheme<'a>(documents: &'a [Json], name: &str) -> Option<&'a Json> {
                 .and_then(Json::as_str)
                 .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
             {
-                return Some(scheme);
+                return Some(scheme.clone());
             }
         }
     }
-    None
+    builtin_scheme(name)
+}
+
+fn builtin_scheme(name: &str) -> Option<Json> {
+    static BUILTINS: OnceLock<Vec<Json>> = OnceLock::new();
+    let schemes = BUILTINS.get_or_init(|| {
+        parse_jsonc(include_str!("builtin_schemes.json"))
+            .ok()
+            .and_then(|document| document.as_array().map(<[Json]>::to_vec))
+            .unwrap_or_default()
+    });
+    schemes.iter().find_map(|scheme| {
+        scheme
+            .get("name")
+            .and_then(Json::as_str)
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
+            .then(|| scheme.clone())
+    })
 }
 
 fn theme_from_scheme(scheme: &Json) -> Option<ThemeMeta> {
@@ -210,11 +278,15 @@ fn theme_from_scheme(scheme: &Json) -> Option<ThemeMeta> {
     })
 }
 
-/// Resolve a scheme from parsed settings documents. `documents[0]` is the main
-/// settings file; further documents are fragments that may contain schemes.
-/// `profile_id` is normally `WT_PROFILE_ID`; when omitted, `defaultProfile` is
-/// used. Profile-level `colorScheme` inherits `profiles.defaults.colorScheme`.
-fn resolve_theme(documents: &[Json], profile_id: Option<&str>) -> Option<ThemeMeta> {
+/// Locate the active profile, its defaults, and the matching scheme definition.
+/// `documents[0]` is the main settings file; further documents are fragments
+/// that may contain schemes. `profile_id` is normally `WT_PROFILE_ID`; when
+/// omitted, `defaultProfile` is used. Profile-level `colorScheme` inherits
+/// `profiles.defaults.colorScheme`.
+fn locate_scheme<'a>(
+    documents: &'a [Json],
+    profile_id: Option<&str>,
+) -> Option<(Option<&'a Json>, Option<&'a Json>, Json)> {
     let settings = documents.first()?;
     let (defaults, profiles) = profile_parts(settings);
 
@@ -237,8 +309,64 @@ fn resolve_theme(documents: &[Json], profile_id: Option<&str>) -> Option<ThemeMe
                 .and_then(|defaults| defaults.get("colorScheme"))
                 .and_then(Json::as_str)
         })?;
-    let scheme = find_scheme(documents, scheme_name)?;
-    theme_from_scheme(scheme)
+    let scheme = lookup_scheme(documents, scheme_name)?;
+    Some((profile, defaults, scheme))
+}
+
+fn resolve_theme(documents: &[Json], profile_id: Option<&str>) -> Option<ThemeMeta> {
+    let (_, _, scheme) = locate_scheme(documents, profile_id)?;
+    theme_from_scheme(&scheme)
+}
+
+fn resolve_scheme_name(documents: &[Json], profile_id: Option<&str>) -> Option<String> {
+    let (_, _, scheme) = locate_scheme(documents, profile_id)?;
+    scheme.get("name").and_then(Json::as_str).map(str::to_owned)
+}
+
+fn rating_theme_from_scheme(scheme: &Json, bold_bright: bool) -> Option<RatingTheme> {
+    let scheme_name = scheme.get("name")?.as_str()?.to_owned();
+    let foreground = scheme
+        .get("foreground")
+        .and_then(Json::as_str)
+        .and_then(Rgb::from_hex)?;
+    let background = scheme
+        .get("background")
+        .and_then(Json::as_str)
+        .and_then(Rgb::from_hex)?;
+    let mut palette = [Rgb { r: 0, g: 0, b: 0 }; 16];
+    for (index, key) in PALETTE_KEYS.iter().enumerate() {
+        palette[index] = scheme
+            .get(key)
+            .and_then(Json::as_str)
+            .and_then(Rgb::from_hex)?;
+    }
+    Some(RatingTheme {
+        scheme_name,
+        foreground,
+        background,
+        palette,
+        bold_bright,
+    })
+}
+
+fn intense_brightens(profile: Option<&Json>, defaults: Option<&Json>) -> bool {
+    let value = profile
+        .and_then(|profile| profile.get("intenseTextStyle"))
+        .and_then(Json::as_str)
+        .or_else(|| {
+            defaults
+                .and_then(|defaults| defaults.get("intenseTextStyle"))
+                .and_then(Json::as_str)
+        })
+        .unwrap_or("bright")
+        .to_ascii_lowercase();
+    matches!(value.as_str(), "bright" | "all")
+}
+
+fn resolve_rating_theme(documents: &[Json], profile_id: Option<&str>) -> Option<RatingTheme> {
+    let (profile, defaults, scheme) = locate_scheme(documents, profile_id)?;
+    let bold_bright = intense_brightens(profile, defaults);
+    rating_theme_from_scheme(&scheme, bold_bright)
 }
 
 fn parse_hex4(parser: &mut Parser<'_>) -> Result<u16, String> {
@@ -826,5 +954,158 @@ mod tests {
         .unwrap();
         let theme = resolve_theme(&[settings], Some("{p}")).unwrap();
         assert_eq!(theme.scheme_name, "Legacy");
+    }
+
+    #[test]
+    fn every_builtin_scheme_has_a_complete_rating_palette() {
+        let names = [
+            "Dimidium",
+            "Ottosson",
+            "Campbell",
+            "Campbell Powershell",
+            "Vintage",
+            "One Half Dark",
+            "One Half Light",
+            "Solarized Dark",
+            "Solarized Light",
+            "Tango Dark",
+            "Tango Light",
+            "Dark+",
+            "VSCode Dark Modern",
+            "VSCode Light Modern",
+            "CGA",
+            "IBM 5153",
+        ];
+        for name in names {
+            let scheme = lookup_scheme(&[], name).unwrap_or_else(|| panic!("missing {name}"));
+            let theme = rating_theme_from_scheme(&scheme, true)
+                .unwrap_or_else(|| panic!("incomplete builtin {name}"));
+            assert_eq!(theme.scheme_name, name);
+        }
+    }
+
+    #[test]
+    fn builtin_campbell_is_used_when_not_present_in_settings() {
+        let settings = parse_jsonc(
+            r##"{
+                "profiles": {
+                    "list": [
+                        { "guid": "{p}", "colorScheme": "Campbell" }
+                    ]
+                },
+                "schemes": []
+            }"##,
+        )
+        .unwrap();
+        let theme = resolve_rating_theme(&[settings], Some("{p}")).expect("builtin Campbell");
+        assert_eq!(theme.scheme_name, "Campbell");
+        assert_eq!(
+            theme.background,
+            Rgb {
+                r: 0x0C,
+                g: 0x0C,
+                b: 0x0C
+            }
+        );
+        assert_eq!(
+            theme.foreground,
+            Rgb {
+                r: 0xCC,
+                g: 0xCC,
+                b: 0xCC
+            }
+        );
+        assert_eq!(
+            theme.palette[1],
+            Rgb {
+                r: 0xC5,
+                g: 0x0F,
+                b: 0x1F
+            }
+        );
+        assert_eq!(
+            theme.palette[15],
+            Rgb {
+                r: 0xF2,
+                g: 0xF2,
+                b: 0xF2
+            }
+        );
+        // Windows Terminal's default when the profile has no intenseTextStyle.
+        assert!(theme.bold_bright);
+    }
+
+    #[test]
+    fn profile_bold_brightening_follows_intense_text_style_and_defaults() {
+        let base = |profile_extra: &str, defaults_extra: &str| {
+            parse_jsonc(&format!(
+                r##"{{
+                    "profiles": {{
+                        "defaults": {{ {defaults_extra} }},
+                        "list": [ {{ "guid": "{{p}}", "colorScheme": "Campbell", {profile_extra} }} ]
+                    }},
+                    "schemes": []
+                }}"##
+            ))
+            .unwrap()
+        };
+
+        let theme =
+            resolve_rating_theme(&[base("", r#""intenseTextStyle":"none""#)], Some("{p}")).unwrap();
+        assert!(!theme.bold_bright);
+        let theme = resolve_rating_theme(
+            &[base(
+                r#""intenseTextStyle":"all""#,
+                r#""intenseTextStyle":"none""#,
+            )],
+            Some("{p}"),
+        )
+        .unwrap();
+        assert!(theme.bold_bright);
+        let theme =
+            resolve_rating_theme(&[base(r#""intenseTextStyle":"bold""#, "")], Some("{p}")).unwrap();
+        assert!(!theme.bold_bright);
+        let theme =
+            resolve_rating_theme(&[base(r#""intenseTextStyle":"bright""#, "")], Some("{p}"))
+                .unwrap();
+        assert!(theme.bold_bright);
+    }
+
+    #[test]
+    fn scheme_name_resolves_without_complete_color_metadata() {
+        let settings = parse_jsonc(
+            r##"{
+                "profiles": {
+                    "list": [ { "guid": "{p}", "colorScheme": "Name Only" } ]
+                },
+                "schemes": [ { "name": "Name Only" } ]
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_scheme_name(&[settings.clone()], Some("{p}")),
+            Some("Name Only".to_owned())
+        );
+        assert!(resolve_theme(&[settings.clone()], Some("{p}")).is_none());
+        assert!(resolve_rating_theme(&[settings], Some("{p}")).is_none());
+    }
+
+    #[test]
+    fn scheme_name_uses_default_profile_and_builtin_fallback() {
+        let settings = parse_jsonc(
+            r##"{
+                "defaultProfile": "{p}",
+                "profiles": {
+                    "defaults": { "colorScheme": "Campbell" },
+                    "list": [ { "guid": "{p}" } ]
+                },
+                "schemes": []
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_scheme_name(&[settings], None),
+            Some("Campbell".to_owned())
+        );
     }
 }
