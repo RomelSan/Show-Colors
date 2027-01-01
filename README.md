@@ -101,8 +101,8 @@ be resolved:
 
 ### Active scheme metadata
 
-For the style samples, the tool resolves the active Windows Terminal profile in
-this order:
+For the style samples and table legend, the tool resolves the active Windows
+Terminal profile in this order:
 
 1. Use `WT_PROFILE_ID` to find the current profile, or `defaultProfile` if the
    profile ID is unavailable.
@@ -110,15 +110,15 @@ this order:
    `profiles.defaults.colorScheme`.
 3. Find the named scheme in `settings.json`, scheme files under `Fragments/`, or
    the embedded Windows Terminal built-in table.
-4. Read `foreground`, `selectionBackground`, and `cursorColor`.
+4. Read `foreground`, `background`, `selectionBackground`, and `cursorColor`.
 
 It checks the Microsoft Store stable/preview settings locations and the
 unpackaged Windows Terminal settings locations. The lookup is **read-only**.
 No third-party JSON library is used. If the profile or scheme cannot be found in
 those files, the lookup falls back to the embedded Windows Terminal built-in
 scheme table. If the scheme still cannot be found, or if it lacks
-`selectionBackground`, the card falls back to live ANSI approximations instead
-of inventing colors.
+`foreground`, `background`, or `selectionBackground`, the card falls back to
+live ANSI approximations instead of inventing colors.
 
 The small note under the card identifies which path was used:
 
@@ -146,8 +146,11 @@ lacks selection/cursor or complete palette metadata.
 
 When a name is resolved, the output includes a plain `Theme: <name>` line. If it
 cannot be resolved, that line is omitted and the live ANSI output is unchanged.
-The header is never colored and never changes how the palette or cells are
-painted.
+The `Theme:` line is never colored and never changes how the palette or matrix
+cells are painted. `table` additionally uses `background`, `foreground`,
+`selectionBackground`, and `cursorColor` when available for its colored
+`Cur`/`Sel` legend; those labels remain visible in plain text if that metadata
+is unavailable.
 
 ## Color matrix (`table`)
 
@@ -158,24 +161,32 @@ painted.
 .\dist\show-colors.exe table --all --compact
 ```
 
-`table` is print-only and returns to the prompt. Its cells use live ANSI colors
-only. When the active scheme can be resolved, a plain `Theme: <name>` line and a
-blank line precede the matrix; the header does not use ANSI color.
+`table` is print-only and returns to the prompt. Its matrix cells use live ANSI
+colors only. When the active scheme can be resolved, a plain `Theme: <name>` line
+and a blank line precede the matrix. The first matrix header line labels the
+legacy default-background column `def` and starts with `Cur`/`Sel` swatches that
+use the scheme's cursor and selection colors when metadata resolves.
 
 ### Default: legacy ColorTool-style matrix
 
 The default layout matches the tab-expanded geometry of the local 2019
 `ColorTool.exe -c`:
 
-- **9 columns:** default background, then `40m`–`47m`.
+- **9 columns:** default background (`def`), then `40m`–`47m`.
 - **18 rows:** `m`, `1m`, then `30m`, `1;30m`, `31m`, `1;31m`, … `37m`, `1;37m`.
 - The optional `Theme: <name>` header and its blank line add two lines; the
   matrix itself remains 19 lines (column header + 18 rows).
+- **Header legend:** the top-left 8 cells are `Cur` and `Sel` (4 cells each),
+  followed by `def` over the default-background column. `Cur` uses the cursor
+  color as its background with the theme background as its label color; `Sel`
+  uses `selectionBackground` with the theme foreground as its label color. With
+  `--compact`, each swatch is 3 cells wide (`CurSel`) to keep the 50-column
+  width. If theme chrome metadata is unavailable, the labels are printed plain.
 - Row labels occupy columns 0–7; `gYw` samples begin at column 10 and advance
   by 8 columns. The regular table is **79 columns** wide.
-- Header labels and row labels use normal/default colors. Only the `gYw` cells
-  receive the foreground and background SGR codes shown by their row and
-  column.
+- The `def`, `40m`–`47m`, and row labels use normal/default colors. Only the
+  `Cur`/`Sel` legend uses truecolor metadata; the `gYw` cells use the ANSI SGR
+  codes shown by their row and column.
 
 This matches the layout and labels of the local ColorTool, but **not its legacy
 color API**. ColorTool.exe paints cells through Win32 `ConsoleColor` attributes;
@@ -193,6 +204,8 @@ matrix:
 - **17 rows:** default foreground (`39m`), then `30m`, `90m`, `31m`, `91m`, …
   `37m`, `97m`.
 - Each cell shows `gYw`.
+- The `Cur`/`Sel` legend also starts the extended header; its default-background
+  column heading remains the explicit `49m` code rather than `def`.
 - The regular layout is **143 columns** wide, suitable for very wide terminals.
 
 ### `--compact`
@@ -206,6 +219,7 @@ The compact layout uses narrower cells and label fields:
   2. `100m`–`107m` (8 columns, header and 17 rows).
   A blank line separates the sections, for 37 matrix lines total. An optional
   `Theme: <name>` header adds two more lines before the matrix.
+  The `Cur`/`Sel` legend appears only on the first section's header line.
 
 Without `--compact`, `table` requires 79 columns for the legacy layout or 143
 columns for `--all`. If the window is too narrow, the command prints a short
@@ -271,7 +285,7 @@ With no area flags, all three areas are scored. `--prompt`, `--htop`, and `--mc`
 select the areas to include; combine any flags to choose a subset. At least one
 area is always included, and repeated or unknown flags are rejected.
 
-The rating combines three text-only scores:
+The weighted area rating combines three text-only scores:
 
 | Area | Base weight | Checks | Scope |
 | --- | ---: | ---: | --- |
@@ -334,20 +348,51 @@ color is scored using its bright counterpart; with `"bold"` or `"none"`, the
 base slot is used. The report states which handling was applied. The mc
 fixture has no bold role checks.
 
+### CVD-friendly palette rate
+
+`rate` also prints a palette-wide **CVD-friendly rate**. It always checks the
+active scheme when metadata resolves, even if area flags select only the prompt,
+htop, or mc. It is independent of the weights and does not change the overall
+percentage.
+
+It tests the default foreground and each of the 16 supplied ANSI colors (`0–15`)
+against the default background—17 pairs in total. Each pair uses the same
+4.5:1 target:
+
+```text
+CVD-friendly rate
+  Palette contrast AA+: default foreground and every supplied ANSI 0-15 on the background meet ≥ 4.5:1.
+```
+
+or, when at least one of those 17 colors is below 4.5:1:
+
+```text
+CVD-friendly rate
+  Palette contrast Below AA: at least one of default foreground or supplied ANSI 0-15 on the background is under 4.5:1.
+```
+
+This is a binary contrast gate, not a color-vision simulation. It uses the same
+WCAG luminance contrast as the area rating and does not measure hue
+distinguishability. Because ANSI slot 0 (black) is included, a scheme whose
+black slot is the same as or close to its background will report **Below AA**.
+
 ### Output and limitations
 
 The report prints the scheme name, bold handling, effective weights, the overall
 percentage, each selected area's percentage and pass count, and every selected
 pair below 4.5:1 with its marginal/fail status, foreground/background RGB values,
-and ratio. Skipped areas do not appear. If no metadata can be resolved, it prints
-**`No rating was calculated.`** instead of a score and still exits normally.
+and ratio. It also prints the CVD-friendly palette verdict. Skipped areas do not
+appear. If no metadata can be resolved, it prints **`No rating was calculated.`**
+instead of a score and still exits normally.
 
 The rating assumes opaque backgrounds and rates only the pairs listed above.
 It does not read terminal opacity, acrylic/background images, fonts, terminal
-color-blindness filtering, or non-text boundaries and state indicators. Neither
-256-color fixture is scored: the 256-color variants are stress tests, not the
-stock Ubuntu defaults. This is a **reference readability estimate, not an
-accessibility certification**.
+color-blindness filtering, or non-text boundaries and state indicators. The
+CVD-friendly rate is a luminance-contrast check, not a simulation of color
+vision deficiency or a test of whether palette colors are distinguishable from
+one another. Neither 256-color fixture is scored: the 256-color variants are
+stress tests, not the stock Ubuntu defaults. This is a **reference readability
+estimate, not an accessibility certification**.
 
 ## 16 colors versus 256 colors
 
@@ -400,17 +445,19 @@ content.
 - `-c` and `styles` also write ANSI escape sequences when output is redirected,
   so a redirected file is not a plain-text report.
 - Metadata reads are read-only and best-effort. `styles` resolves style metadata,
-  `rate` needs the full palette, and `-c`, `table`, and `codes` resolve only the
-  scheme name for their optional header. htop and mc use live ANSI only and never
-  read Windows Terminal settings. If full style metadata cannot be resolved, the
-  card uses its ANSI fallback samples and says so; if only the name cannot be
-  resolved, the palette/tables omit their `Theme:` line; `rate` reports that no
-  rating was calculated. The cursor is hidden while an interactive htop/mc view
-  is open.
+  `rate` needs the full palette, `table` resolves the scheme name plus optional
+  chrome metadata for its `Cur`/`Sel` legend, and `-c` and `codes` resolve only
+  the scheme name. htop and mc use live ANSI only and never read Windows
+  Terminal settings. If full style metadata cannot be resolved, the card uses
+  its ANSI fallback samples and says so; the table prints its legend labels
+  without swatch colors; if the name cannot be resolved, the palette/tables omit
+  their `Theme:` line; `rate` reports that no rating was calculated. The cursor
+  is hidden while an interactive htop/mc view is open.
 - `-c`, `table`, `codes`, htop, and mc follow the active theme by using ANSI
-  indexes; no RGB values paint their palette/cells. If you switch themes while a
-  view is open, rerun it (or force a redraw) to see the new colors. Scheme names
-  and metadata are resolved only when the command runs.
+  indexes; no RGB values paint palette or matrix cells. The table's colored
+  `Cur`/`Sel` legend is the one RGB exception and uses scheme metadata. If you
+  switch themes while a view is open, rerun it (or force a redraw) to see the
+  new colors. Scheme names and metadata are resolved only when the command runs.
 - `table` needs 79 columns in legacy mode, 143 with `--all`, and 50 with
   `--compact`. `codes` needs 69 columns, or 45 with `--compact`. Too-narrow
   interactive output prints guidance rather than wrapped tables; redirected
@@ -509,11 +556,12 @@ Other commands:
 
 ## Tests
 
-`cargo test --offline` runs 93 fast, console-independent tests. They cover:
+`cargo test --offline` runs 97 fast, console-independent tests. They cover:
 
 - CLI parsing, aliases, defaults, and rejection of invalid combinations.
 - SGR encoding for classic, bright, and extended indexed colors, including a
-  guard that no 24-bit (`38;2` / `48;2`) sequence can be emitted.
+  guard in the indexed `ansi.rs` serializer that no 24-bit (`38;2` / `48;2`)
+  sequence can be emitted there.
 - Canvas clipping, alignment, box drawing, per-row reset, and full-frame
   serialization.
 - 16-color views using only slots 0–15, for both pages and dialogs.
@@ -523,17 +571,22 @@ Other commands:
 - Scheme metadata lookup: JSONC comments/trailing commas/escapes, profile GUID
   matching, defaults inheritance, fragments, missing metadata fallback,
   selection/cursor field handling, built-in fallback, `intenseTextStyle`, and a
-  name-only lookup that works for incomplete schemes.
+  name-only lookup that works for incomplete schemes. Resolved metadata now
+  includes the scheme background used by the table legend, and missing required
+  fields fall back without inventing chrome.
 - The ColorTool-style table: legacy 9×18 and bright 16×16 label sets, exact
   79-column ColorTool geometry, SGR pairing per cell, compact layouts, width
-  guidance, optional plain theme headers, and no RGB/256-color codes.
+  guidance, optional plain theme headers, the `Cur`/`Sel`/`def` header legend,
+  truecolor legend swatches, plain-label fallback, and indexed-only matrix
+  cells.
 - The colortest-16b table: headings, 8 background groups, regular/bold rows,
   literal code labels, compact four-column halves, per-cell SGR, resets, and
   width guidance, plus the optional plain theme header.
 - The readability rating: WCAG contrast arithmetic, the 40/40/20 base and
   13/11/21 check counts, pass/marginal/fail classification, area-flag parsing,
   renormalized subset weighting, subset report scope, bold color resolution,
-  built-in scheme fallback, report content, and the explicit unavailable result.
+  built-in scheme fallback, report content, the 17-pair CVD-friendly verdict
+  for both outcomes, and the explicit unavailable result.
 - 256-color fixtures actually reaching extended indexes.
 - Layouts across widths from 64 to 140 columns and heights from 18 to 40 rows.
 - Dialog content, the tool HUD, key actions, and key decoding.
@@ -546,7 +599,8 @@ profile's metadata lookup and the rendered bold/selection/cursor samples). The
 default label/column geometry was compared against the local `ColorTool.exe -c`
 output. The `rate` report and its subset modes were also checked against the
 active Windows Terminal profile's scheme. The `Theme:` headers in `-c`, `table`,
-and `codes` were checked in Windows Terminal as well.
+and `codes`, the table `Cur`/`Sel`/`def` header, and the CVD-friendly verdict
+were checked in Windows Terminal as well.
 
 ## Source layout
 

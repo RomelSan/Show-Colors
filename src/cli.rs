@@ -91,7 +91,9 @@ pub fn help() -> String {
          available, and falls back to ANSI samples when not. htop and mc never read\n\
          theme files.\n\
          table prints a ColorTool-style foreground x background matrix (legacy\n\
-         9x18 layout by default; --all selects the 16x16 bright variant).\n\
+         9x18 layout by default; --all selects the 16x16 bright variant). The\n\
+         header shows Cur/Sel cursor and selection swatches and labels the\n\
+         legacy default-background column def.\n\
          codes prints the colortest-16b escape-sequence table. Both are live\n\
          ANSI-only print views, show the scheme name when it can be resolved, and\n\
          accept --compact for narrower windows.\n\
@@ -99,7 +101,9 @@ pub fn help() -> String {
          active profile scheme's contrast ratios (base weights: prompt 40%,\n\
          htop 40%, mc 20%). Pass --prompt, --htop, or --mc to score only the\n\
          chosen areas; their base weights are renormalized and the report shows\n\
-         the effective weights.\n\
+         the effective weights. rate also reports a palette-wide CVD-friendly\n\
+         verdict for the default foreground and all 16 ANSI colors on the\n\
+         default background.\n\
          16-color views use ANSI slots 0-15. 256-color views add fixed extended colors\n\
          (16-255); Windows Terminal does not derive those from the active theme.\n",
         env!("CARGO_PKG_VERSION")

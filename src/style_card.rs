@@ -432,6 +432,11 @@ mod tests {
                 g: 0xB8,
                 b: 0xC3,
             },
+            background: Rgb {
+                r: 0x12,
+                g: 0x1B,
+                b: 0x21,
+            },
             selection_background: Rgb {
                 r: 0x3E,
                 g: 0x49,

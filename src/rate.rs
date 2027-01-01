@@ -5,6 +5,9 @@
 //! prompt 40%, htop-like 16-color mock 40%, mc-like 16-color mock 20%.
 //! A check passes at >=4.5:1; 3.0–4.49:1 is reported as marginal and is not
 //! counted as a pass; below 3.0:1 is reported as a failure.
+//! A separate, unweighted CVD-friendly verdict checks the default foreground
+//! and all 16 ANSI slots against the default background at the same 4.5:1
+//! target.
 
 use std::io::{self, Write};
 
@@ -403,11 +406,31 @@ impl RateSelection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CvdFriendlyRating {
+    PaletteContrastAaPlus,
+    PaletteContrastBelowAa,
+}
+
+impl CvdFriendlyRating {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::PaletteContrastAaPlus => {
+                "Palette contrast AA+: default foreground and every supplied ANSI 0-15 on the background meet ≥ 4.5:1."
+            }
+            Self::PaletteContrastBelowAa => {
+                "Palette contrast Below AA: at least one of default foreground or supplied ANSI 0-15 on the background is under 4.5:1."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RatingReport {
     pub scheme_name: String,
     pub bold_bright: bool,
     pub selection: RateSelection,
+    pub cvd_friendly: CvdFriendlyRating,
     pub prompt: AppResult,
     pub htop: AppResult,
     pub mc: AppResult,
@@ -461,6 +484,17 @@ pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
         }
     };
     (lighter + 0.05) / (darker + 0.05)
+}
+
+fn cvd_friendly_rating(theme: &RatingTheme) -> CvdFriendlyRating {
+    let all_meet = std::iter::once(theme.foreground)
+        .chain(theme.palette.iter().copied())
+        .all(|foreground| contrast_ratio(foreground, theme.background) >= PASS_THRESHOLD);
+    if all_meet {
+        CvdFriendlyRating::PaletteContrastAaPlus
+    } else {
+        CvdFriendlyRating::PaletteContrastBelowAa
+    }
 }
 
 fn resolve_check(theme: &RatingTheme, definition: &CheckDef) -> CheckResult {
@@ -517,6 +551,7 @@ pub fn rate_theme(theme: &RatingTheme, selection: RateSelection) -> RatingReport
         scheme_name: theme.scheme_name.clone(),
         bold_bright: theme.bold_bright,
         selection,
+        cvd_friendly: cvd_friendly_rating(theme),
         prompt: evaluate("prompt", PROMPT_CHECKS, theme),
         htop: evaluate("htop", HTOP_CHECKS, theme),
         mc: evaluate("mc", MC_CHECKS, theme),
@@ -578,6 +613,9 @@ pub fn render_report(report: &RatingReport) -> String {
             app.total
         ));
     }
+    out.push_str("\r\nCVD-friendly rate\r\n  ");
+    out.push_str(report.cvd_friendly.message());
+    out.push_str("\r\n");
 
     let mut has_below = false;
     for app in &apps {
@@ -601,7 +639,7 @@ pub fn render_report(report: &RatingReport) -> String {
         }
     }
     if !has_below {
-        out.push_str("\r\nAll checked text pairs meet the 4.5:1 target.\r\n");
+        out.push_str("\r\nAll checked area pairs meet the 4.5:1 target.\r\n");
     }
     out.push_str("\r\nText target: 4.5:1. Marginal: 3.00-4.49:1; fail: below 3.00:1.\r\n");
     out.push_str("Reference rating for opaque text pairs; not an accessibility certification.\r\n");
@@ -988,6 +1026,77 @@ mod tests {
             .any(|line| line.trim_start().starts_with("mc ")));
         assert!(text.lines().any(|line| line.contains("] htop ")));
         assert!(!text.lines().any(|line| line.contains("] mc ")));
+    }
+
+    #[test]
+    fn cvd_friendly_rating_requires_foreground_and_all_sixteen_palette_slots() {
+        let white = Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        let mut all_white = oceanic(true);
+        all_white.foreground = white;
+        all_white.palette = [white; 16];
+        assert_eq!(
+            rate_theme(&all_white, RateSelection::all()).cvd_friendly,
+            CvdFriendlyRating::PaletteContrastAaPlus
+        );
+        assert_eq!(
+            rate_theme(&oceanic(true), RateSelection::all()).cvd_friendly,
+            CvdFriendlyRating::PaletteContrastBelowAa
+        );
+
+        let mut low_palette_slot = all_white.clone();
+        low_palette_slot.palette[8] = low_palette_slot.background;
+        assert_eq!(
+            rate_theme(&low_palette_slot, RateSelection::all()).cvd_friendly,
+            CvdFriendlyRating::PaletteContrastBelowAa
+        );
+
+        let mut low_default_foreground = all_white;
+        low_default_foreground.foreground = low_default_foreground.background;
+        assert_eq!(
+            rate_theme(&low_default_foreground, RateSelection::all()).cvd_friendly,
+            CvdFriendlyRating::PaletteContrastBelowAa
+        );
+    }
+
+    #[test]
+    fn report_prints_cvd_friendly_verdict_for_all_and_subset_reports() {
+        let white = Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        let mut all_white = oceanic(true);
+        all_white.foreground = white;
+        all_white.palette = [white; 16];
+        let pass_text = render_report(&rate_theme(&all_white, RateSelection::all()));
+        assert!(pass_text.contains(
+            "\r\nCVD-friendly rate\r\n  Palette contrast AA+: default foreground and every supplied ANSI 0-15 on the background meet ≥ 4.5:1.\r\n"
+        ));
+        assert!(!pass_text.contains("Palette contrast Below AA:"));
+
+        let fail_text = render_report(&rate_theme(&oceanic(true), RateSelection::all()));
+        assert!(fail_text.contains(
+            "\r\nCVD-friendly rate\r\n  Palette contrast Below AA: at least one of default foreground or supplied ANSI 0-15 on the background is under 4.5:1.\r\n"
+        ));
+        assert!(!fail_text.contains("Palette contrast AA+:"));
+
+        let prompt_only = rate_theme(
+            &oceanic(true),
+            RateSelection {
+                prompt: true,
+                htop: false,
+                mc: false,
+            },
+        );
+        let subset_text = render_report(&prompt_only);
+        assert!(subset_text.contains("CVD-friendly rate"));
+        assert!(subset_text.contains(
+            "Palette contrast Below AA: at least one of default foreground or supplied ANSI 0-15 on the background is under 4.5:1."
+        ));
     }
 
     #[test]

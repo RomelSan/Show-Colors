@@ -1,11 +1,11 @@
 //! Read-only lookup of the active Windows Terminal profile's color metadata.
 //!
 //! The palette, htop, and mc views remain live ANSI-index renderers. The
-//! `styles` card needs three values that a terminal color scheme does not
-//! expose to an ordinary program: foreground, selectionBackground, and
-//! cursorColor. Windows Terminal supplies the active profile GUID as
-//! `WT_PROFILE_ID`; this module reads the matching scheme from settings.json
-//! (plus any scheme fragments) purely to obtain those values.
+//! `styles` card and the `table` header legend need values that a terminal
+//! color scheme does not expose to an ordinary program: foreground, background,
+//! selectionBackground, and cursorColor. Windows Terminal supplies the active
+//! profile GUID as `WT_PROFILE_ID`; this module reads the matching scheme from
+//! settings.json (plus any scheme fragments) purely to obtain those values.
 //!
 //! This is a best-effort read. If the environment variables, settings file,
 //! profile, or scheme cannot be resolved, callers fall back to live ANSI
@@ -41,6 +41,7 @@ impl Rgb {
 pub struct ThemeMeta {
     pub scheme_name: String,
     pub foreground: Rgb,
+    pub background: Rgb,
     pub selection_background: Rgb,
     pub cursor_color: Rgb,
 }
@@ -259,8 +260,13 @@ fn theme_from_scheme(scheme: &Json) -> Option<ThemeMeta> {
         .get("foreground")
         .and_then(Json::as_str)
         .and_then(Rgb::from_hex)?;
-    // Without an explicit selectionBackground or cursorColor the style samples
-    // would be partial/invented. Fall back to live ANSI samples instead.
+    let background = scheme
+        .get("background")
+        .and_then(Json::as_str)
+        .and_then(Rgb::from_hex)?;
+    // The style/legend samples need a theme background and explicit selection
+    // background. cursorColor defaults to foreground; missing required fields
+    // fall back instead of inventing terminal chrome.
     let selection_background = scheme
         .get("selectionBackground")
         .and_then(Json::as_str)
@@ -273,6 +279,7 @@ fn theme_from_scheme(scheme: &Json) -> Option<ThemeMeta> {
     Some(ThemeMeta {
         scheme_name,
         foreground,
+        background,
         selection_background,
         cursor_color,
     })
@@ -902,6 +909,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolve_theme(&[settings], Some("{p}")), None);
+    }
+
+    #[test]
+    fn absent_background_causes_fallback_but_name_still_resolves() {
+        let settings = parse_jsonc(
+            r##"{
+                "profiles": {
+                    "list": [ { "guid": "{p}", "colorScheme": "No Background" } ]
+                },
+                "schemes": [
+                    {
+                        "name": "No Background",
+                        "foreground": "#FFFFFF",
+                        "selectionBackground": "#123456"
+                    }
+                ]
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_scheme_name(&[settings.clone()], Some("{p}")),
+            Some("No Background".to_owned())
+        );
+        assert!(resolve_theme(&[settings.clone()], Some("{p}")).is_none());
+        assert!(resolve_rating_theme(&[settings], Some("{p}")).is_none());
     }
 
     #[test]
